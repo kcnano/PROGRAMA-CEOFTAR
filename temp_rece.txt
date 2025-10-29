@@ -1,0 +1,467 @@
+# -*- coding: utf-8 -*-
+import tkinter as tk
+from tkinter import ttk, messagebox
+import sqlite3
+from datetime import datetime
+try:
+    # Cuando se ejecuta como paquete (python -m) o desde app.py
+    from .ui import make_window, COLORS
+except Exception:
+    # Permite ejecutar este archivo directamente (agrega la carpeta ra?z al path)
+    import os, sys
+    sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+    from modulos.ui import make_window, COLORS
+
+
+# =========================================================
+# CONEXIÓN + MIGRACIÓN
+# =========================================================
+def conectar():
+    conn = sqlite3.connect("ceoftar.db")
+    c = conn.cursor()
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS pacientes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            numero_historia TEXT,
+            nombre TEXT NOT NULL,
+            ci TEXT,
+            fecha_nacimiento TEXT,
+            profesion TEXT,
+            telefono TEXT,
+            motivo TEXT,
+            seguro TEXT,
+            fecha TEXT,
+            hora TEXT
+        )
+    """)
+    # Migración: agregar 'estado' si falta
+    c.execute("PRAGMA table_info(pacientes)")
+    cols = [r[1] for r in c.fetchall()]
+    if "estado" not in cols:
+        c.execute("ALTER TABLE pacientes ADD COLUMN estado TEXT DEFAULT 'Pendiente'")
+    conn.commit()
+    return conn
+
+
+def generar_numero_historia():
+    conn = conectar()
+    c = conn.cursor()
+    c.execute("SELECT numero_historia FROM pacientes ORDER BY id DESC LIMIT 1")
+    row = c.fetchone()
+    conn.close()
+    n = int(row[0].replace("HC", "")) + 1 if row and row[0] else 1
+    return f"HC{n:05d}"
+
+
+def normalizar_fecha(f):
+    if not f:
+        return datetime.now().strftime("%d/%m/%Y")
+    f = f.strip()
+    try:
+        if "-" in f:
+            return datetime.strptime(f, "%Y-%m-%d").strftime("%d/%m/%Y")
+        return datetime.strptime(f, "%d/%m/%Y").strftime("%d/%m/%Y")
+    except:
+        return datetime.now().strftime("%d/%m/%Y")
+
+
+def normalizar_hora(h: str) -> str:
+    h = (h or "").strip()
+    try:
+        return datetime.strptime(h, "%H:%M").strftime("%H:%M")
+    except Exception:
+        try:
+            p = h.split(":")
+            if len(p) == 2:
+                return f"{int(p[0]):02d}:{int(p[1]):02d}"
+        except Exception:
+            pass
+        return datetime.now().strftime("%H:%M")
+
+
+# =========================================================
+# UI RECEPCIÓN (Toplevel)
+# =========================================================
+def mostrar_recepcion(parent, usuario="Invitado"):
+    # Ventana sin scroll global: solo la tabla tendr? scroll propio
+    win = tk.Toplevel(parent)
+    win.title("CEOFTAR - Registro de Pacientes")
+    try:
+        win.state("zoomed")
+    except Exception:
+        pass
+    win.configure(bg="white")
+    root = tk.Frame(win, bg="white")
+    root.pack(fill="both", expand=True)
+
+    COLOR_TEXTO = "#004D80"
+    SEGUROS = [
+        "Particular",
+        "CIES",
+        "CAJA DE SALUD DE CAMINOS Y R.A.",
+        "CAJA BANCARIA ESTATAL DE SALUD",
+        "Otros"
+    ]
+
+    tk.Label(root, text="REGISTRO DE PACIENTES - CEOFTAR",
+             bg="white", fg=COLOR_TEXTO, font=("Arial", 18, "bold")).pack(pady=15)
+
+    # Migraciones locales: asegurar columna 'tipo_consulta' en pacientes
+    try:
+        _conn_m = sqlite3.connect("ceoftar.db"); _c_m = _conn_m.cursor()
+        _c_m.execute("PRAGMA table_info(pacientes)")
+        _cols = [r[1] for r in _c_m.fetchall()]
+        if "tipo_consulta" not in _cols:
+            _c_m.execute("ALTER TABLE pacientes ADD COLUMN tipo_consulta TEXT DEFAULT 'Nueva'")
+            _conn_m.commit()
+    except Exception:
+        pass
+    finally:
+        try:
+            _conn_m.close()
+        except Exception:
+            pass
+
+    form = tk.Frame(root, bg="white")
+    form.pack(pady=10)
+
+    def L(txt, r):
+        tk.Label(form, text=txt, bg="white", font=("Arial", 10, "bold")).grid(row=r, column=0, sticky="e", padx=5, pady=3)
+
+    etiquetas = [
+        "N\u00B0 Historia:", "Nombre completo:", "CI / DNI:",
+        "Fecha de nacimiento (dd/mm/aaaa):", "Profesi\u00F3n:", "Tel\u00E9fono:",
+        "Motivo de consulta: - Observaciones", "Seguro:", "Fecha del turno (dd/mm/aaaa):", "Hora del turno (HH:MM):"
+    ]
+    for i, t in enumerate(etiquetas):
+        L(t, i)
+    # Campos adicionales
+    L("Tipo de Atenci\u00F3n:", 10)
+    L("\u00DAltima consulta:", 11)
+
+    v_hist  = tk.StringVar(value=generar_numero_historia())
+    v_nom   = tk.StringVar()
+    v_ci    = tk.StringVar()
+    v_fnac  = tk.StringVar()
+    v_prof  = tk.StringVar()
+    v_tel   = tk.StringVar()
+    v_mot   = tk.StringVar()
+    v_seg   = tk.StringVar(value="Particular")
+    v_fecha = tk.StringVar(value=datetime.now().strftime("%d/%m/%Y"))
+    v_hora  = tk.StringVar(value=datetime.now().strftime("%H:%M"))
+    v_tipo  = tk.StringVar(value="Nueva")
+    v_ultima = tk.StringVar(value="-")
+
+    e_hist = tk.Entry(form, textvariable=v_hist, width=20, state="readonly")
+    e_nom  = tk.Entry(form, textvariable=v_nom,  width=50)
+    e_ci   = tk.Entry(form, textvariable=v_ci,   width=20)
+    e_fnac = tk.Entry(form, textvariable=v_fnac, width=20)
+    e_prof = tk.Entry(form, textvariable=v_prof, width=20)
+    e_tel  = tk.Entry(form, textvariable=v_tel,  width=20)
+    e_mot  = tk.Entry(form, textvariable=v_mot,  width=40)
+    cb_seg = ttk.Combobox(form, textvariable=v_seg, values=SEGUROS, state="readonly", width=40)
+    e_fecha= tk.Entry(form, textvariable=v_fecha, width=20)
+    e_hora = tk.Entry(form, textvariable=v_hora,  width=20)
+    cb_tipo = ttk.Combobox(form, textvariable=v_tipo, values=["Nueva", "Reconsulta"], state="readonly", width=20)
+    e_ultima = tk.Entry(form, textvariable=v_ultima, width=22, state="readonly")
+
+    for i, w in enumerate([e_hist, e_nom, e_ci, e_fnac, e_prof, e_tel, e_mot, cb_seg, e_fecha, e_hora]):
+        w.grid(row=i, column=1, sticky="w", pady=3)
+    cb_tipo.grid(row=10, column=1, sticky="w", pady=3)
+    e_ultima.grid(row=11, column=1, sticky="w", pady=3)
+
+    # ---------- Funciones ----------
+    def limpiar():
+        v_hist.set(generar_numero_historia())
+        v_nom.set(""); v_ci.set(""); v_fnac.set(""); v_prof.set("")
+        v_tel.set(""); v_mot.set(""); v_seg.set("Particular")
+        v_tipo.set("Nueva"); v_ultima.set("-")
+        v_fecha.set(datetime.now().strftime("%d/%m/%Y"))
+        v_hora.set(datetime.now().strftime("%H:%M"))
+
+    def guardar():
+        if not v_nom.get().strip():
+            messagebox.showwarning("Atenci\u00F3n", "Debe ingresar el nombre del paciente.")
+            return
+        conn = conectar()
+        c = conn.cursor()
+        fecha_norm = normalizar_fecha(v_fecha.get())
+
+        # UPSERT por CI: si ya existe, actualiza el ?ltimo registro; si no, inserta
+        c.execute("SELECT id, numero_historia FROM pacientes WHERE ci=? ORDER BY id DESC LIMIT 1", (v_ci.get().strip(),))
+        existente = c.fetchone()
+        if existente:
+            pid, hist_exist = existente
+            try:
+                c.execute(
+                    """
+                    UPDATE pacientes
+                    SET numero_historia=?, nombre=?, ci=?, fecha_nacimiento=?, profesion=?,
+                        telefono=?, motivo=?, tipo_consulta=?, seguro=?, fecha=?, hora=?, estado='Pendiente'
+                    WHERE id=?
+                    """,
+                    (hist_exist, v_nom.get(), v_ci.get(), v_fnac.get(), v_prof.get(), v_tel.get(),
+                     v_mot.get(), v_tipo.get(), v_seg.get(), fecha_norm, normalizar_hora(v_hora.get()), pid)
+                )
+            except Exception:
+                c.execute(
+                    """
+                    UPDATE pacientes
+                    SET numero_historia=?, nombre=?, ci=?, fecha_nacimiento=?, profesion=?,
+                        telefono=?, motivo=?, seguro=?, fecha=?, hora=?, estado='Pendiente'
+                    WHERE id=?
+                    """,
+                    (hist_exist, v_nom.get(), v_ci.get(), v_fnac.get(), v_prof.get(), v_tel.get(),
+                     v_mot.get(), v_seg.get(), fecha_norm, normalizar_hora(v_hora.get()), pid)
+                )
+            msg = "Registro actualizado correctamente."
+        else:
+            c.execute(
+                """
+                INSERT INTO pacientes
+                (numero_historia, nombre, ci, fecha_nacimiento, profesion,
+                 telefono, motivo, tipo_consulta, seguro, fecha, hora, estado)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pendiente')
+                """,
+                (v_hist.get(), v_nom.get(), v_ci.get(), v_fnac.get(), v_prof.get(), v_tel.get(), v_mot.get(),
+                 v_tipo.get(), v_seg.get(), fecha_norm, normalizar_hora(v_hora.get()))
+            )
+            msg = "Registro guardado correctamente."
+
+        conn.commit()
+        conn.close()
+        cargar_tabla()
+        messagebox.showinfo("Exito", msg)
+        limpiar()
+
+    def cargar_tabla(filtro: str = ""):
+        tv.delete(*tv.get_children())
+        conn = conectar()
+        c = conn.cursor()
+        # Traer solo el ?ltimo registro por CI (deduplicado)
+        sql = """
+        SELECT id, numero_historia, nombre, ci, telefono FROM (
+            SELECT p.id, p.numero_historia, p.nombre, p.ci, p.telefono
+            FROM pacientes p
+            JOIN (
+                SELECT MAX(id) AS id
+                FROM (
+                    SELECT (CASE WHEN ci IS NULL OR TRIM(ci) = ''
+                                 THEN 'ID-' || id ELSE TRIM(ci) END) AS k,
+                           id
+                    FROM pacientes
+                ) t
+                GROUP BY k
+            ) x ON p.id = x.id
+        ) R
+        """
+        params = ()
+        if filtro and filtro.strip():
+            sql += " WHERE R.nombre LIKE ? OR R.ci LIKE ? OR R.numero_historia LIKE ?"
+            like = f"%{filtro.strip()}%"
+            params = (like, like, like)
+        sql += " ORDER BY id DESC"
+        c.execute(sql, params)
+        for row in c.fetchall():
+            try:
+                num_hist = str(row[1] or "").replace("HC", "")
+                hist_display = int(num_hist.lstrip("0") or "0")
+            except Exception:
+                hist_display = row[0]
+            tv.insert("", "end", iid=str(row[0]), values=(hist_display, row[2], row[3], row[4]))
+        conn.close()
+
+    def completar(_):
+        sel = tv.selection()
+        if not sel: return
+        pid = int(sel[0])
+        conn = conectar()
+        conn.row_factory = sqlite3.Row
+        c = conn.cursor()
+        c.execute("SELECT * FROM pacientes WHERE id=?", (pid,))
+        p = c.fetchone()
+        conn.close()
+        if not p: return
+        v_hist.set(p["numero_historia"]); v_nom.set(p["nombre"]); v_ci.set(p["ci"])
+        v_fnac.set(p["fecha_nacimiento"]); v_prof.set(p["profesion"]); v_tel.set(p["telefono"])
+        v_mot.set(p["motivo"]); v_seg.set(p["seguro"] or "Particular")
+        v_fecha.set(normalizar_fecha(p["fecha"])); v_hora.set(p["hora"])
+        # tipo consulta (si la columna existe)
+        try:
+            v_tipo.set(p["tipo_consulta"] or "Nueva")
+        except Exception:
+            v_tipo.set("Nueva")
+        # última consulta
+        try:
+            conn2 = sqlite3.connect("ceoftar.db"); c2 = conn2.cursor()
+            c2.execute("SELECT fecha FROM consultas WHERE paciente_id=? ORDER BY datetime(fecha) DESC LIMIT 1", (pid,))
+            row = c2.fetchone(); conn2.close()
+            if row and row[0]:
+                try:
+                    v_ultima.set(datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").strftime("%d/%m/%Y %H:%M"))
+                except Exception:
+                    v_ultima.set(str(row[0]))
+            else:
+                v_ultima.set("-")
+        except Exception:
+            v_ultima.set("-")
+
+    # ---------- Buscador + Tabla ----------
+    fbusq = tk.Frame(root, bg="white")
+    fbusq.pack(pady=(10,0), fill="x")
+    tk.Label(fbusq, text="Buscar (Nombre / CI / HC):", bg="white", font=("Arial", 10, "bold")).pack(side="left", padx=(5,5))
+    v_buscar = tk.StringVar()
+    e_buscar = tk.Entry(fbusq, textvariable=v_buscar, width=40)
+    e_buscar.pack(side="left")
+    def aplicar_filtro(*_):
+        cargar_tabla(v_buscar.get())
+    def limpiar_filtro():
+        v_buscar.set("")
+        cargar_tabla()
+    tk.Button(fbusq, text="Filtrar", command=aplicar_filtro, bg="#17A2B8", fg="white", width=10).pack(side="left", padx=5)
+    tk.Button(fbusq, text="Limpiar", command=limpiar_filtro, bg="#6C757D", fg="white", width=10).pack(side="left")
+    e_buscar.bind("<KeyRelease>", aplicar_filtro)
+    # Enter en el buscador autoselecciona el primer resultado y completa el formulario
+    def seleccionar_primero_y_completar(*_):
+        hijos = tv.get_children()
+        if not hijos:
+            return
+        primero = hijos[0]
+        tv.selection_set(primero)
+        tv.focus(primero)
+        completar(None)
+    e_buscar.bind("<Return>", seleccionar_primero_y_completar)
+
+    # ---------- Botonera fija al pie (reservar espacio) ----------
+    fbtn = tk.Frame(root, bg="white")
+    # Centrado: sin fill-x, ancho igual al contenido
+    fbtn.pack(side="bottom", pady=10)
+
+    # ---------- Tabla (solo esta secci?n scrollea) ----------
+    cols = ("id", "nombre", "ci", "telefono")
+    tv_frame = tk.Frame(root, bg="white")
+    tv_frame.pack(pady=10, fill="both", expand=True)
+    tv = ttk.Treeview(tv_frame, columns=cols, show="headings")
+    for c in cols:
+        tv.heading(c, text=c.capitalize())
+        tv.column(c, width=180, anchor="center")
+    # Renombrar cabecera de la primera columna
+    try:
+        tv.heading('id', text='Historia')
+    except Exception:
+        pass
+    vscroll = ttk.Scrollbar(tv_frame, orient="vertical", command=tv.yview)
+    tv.configure(yscrollcommand=vscroll.set)
+    tv.pack(side="left", fill="both", expand=True)
+    vscroll.pack(side="right", fill="y")
+    tv.bind("<<TreeviewSelect>>", completar)
+    cargar_tabla()
+
+    # ---------- Botones ----------
+    # (botonera creada antes)
+
+    # Funciones para eliminacion segura con contrasena
+    def _solicitar_contrasena(usuario_actual: str):
+        dlg = tk.Toplevel(win); dlg.title("Confirmar eliminacion"); dlg.configure(bg="white"); dlg.resizable(False, False)
+        dlg.transient(win); dlg.grab_set()
+        tk.Label(dlg, text=f"Usuario: {usuario_actual}", bg="white", font=("Arial", 10, "bold")).pack(padx=12, pady=(12, 4))
+        tk.Label(dlg, text="Ingrese su contrasena para confirmar:", bg="white").pack(padx=12)
+        vpass = tk.StringVar(); e = tk.Entry(dlg, textvariable=vpass, show="*", width=28); e.pack(padx=12, pady=8); e.focus_set()
+        resp = {"ok": False}
+        def aceptar(_=None): resp["ok"] = True; dlg.destroy()
+        def cancelar(): resp["ok"] = False; dlg.destroy()
+        fb = tk.Frame(dlg, bg="white"); fb.pack(pady=(4, 12))
+        tk.Button(fb, text="Confirmar", command=aceptar, bg="#DC3545", fg="white", width=12).grid(row=0, column=0, padx=6)
+        tk.Button(fb, text="Cancelar", command=cancelar, bg="#6C757D", fg="white", width=12).grid(row=0, column=1, padx=6)
+        dlg.bind("<Return>", aceptar); win.wait_window(dlg)
+        return vpass.get().strip() if resp["ok"] else None
+
+    def _validar_password(usuario_actual: str, contrasena: str) -> bool:
+        try:
+            conn = sqlite3.connect("ceoftar.db"); c = conn.cursor(); c.execute("SELECT contrasena FROM usuarios WHERE usuario=?", (usuario_actual,))
+            row = c.fetchone(); conn.close()
+            return bool(row) and (contrasena or "").strip() == (row[0] or "").strip()
+        except Exception:
+            return False
+
+    def eliminar_paciente_seleccionado():
+        sel = tv.selection()
+        if not sel:
+            messagebox.showwarning("Atenci\u00F3n", "Seleccione un registro en la tabla.")
+            return
+        pid = int(sel[0])
+        pwd = _solicitar_contrasena(usuario)
+        if pwd is None: return
+        if not _validar_password(usuario, pwd):
+            messagebox.showerror("Error", "Contrase?a incorrecta. No se realiz? la eliminaci?n.")
+            return
+        if not messagebox.askyesno("Confirmar", "?Est? seguro de eliminar el registro seleccionado? Esta acci?n no se puede deshacer."):
+            return
+        try:
+            conn = conectar(); c = conn.cursor(); c.execute("DELETE FROM pacientes WHERE id=?", (pid,)); conn.commit(); conn.close()
+            cargar_tabla(); limpiar(); messagebox.showinfo("CEOFTAR", "Registro eliminado correctamente.")
+        except Exception as e:
+            try: conn.close()
+            except Exception: pass
+            messagebox.showerror("Error", f"No se pudo eliminar el registro:\n{e}")
+
+    # Bot?n para eliminar centrado
+    tk.Button(fbtn, text="Eliminar paciente", command=eliminar_paciente_seleccionado,
+              bg="#DC3545", fg="white", font=("Arial", 10, "bold"), width=28).grid(row=0, column=1, padx=5)
+    tk.Button(fbtn, text="Guardar / Registrar paciente",
+              command=guardar, bg="#007BFF", fg="white",
+              font=("Arial", 10, "bold"), width=28).grid(row=0, column=0, padx=5)
+
+    tk.Button(fbtn, text="Volver al menú principal",
+              command=win.destroy, bg="#6C757D", fg="white",
+              font=("Arial", 10, "bold"), width=28).grid(row=0, column=2, padx=5)
+
+    # ? No mainloop aquí: bloqueamos al menu y devolvemos control al cerrar
+    # Botonera centrada para asegurar visibilidad
+    fbtn_row = tk.Frame(root, bg="white")
+    fbtn_row.pack(pady=(4, 12))
+    # Ocultar fila duplicada de botones, mantener solo la superior
+    try:
+        fbtn_row.pack_forget()
+    except Exception:
+        pass
+    tk.Button(
+        fbtn_row, text="Guardar", command=guardar,
+        bg="#007BFF", fg="white", font=("Arial", 10, "bold"), width=22
+    ).pack(side="left", padx=5)
+    tk.Button(
+        fbtn_row, text="Eliminar", command=eliminar_paciente_seleccionado,
+        bg="#DC3545", fg="white", font=("Arial", 10, "bold"), width=22
+    ).pack(side="left", padx=5)
+    tk.Button(
+        fbtn_row, text="Volver al men? principal", command=win.destroy,
+        bg="#6C757D", fg="white", font=("Arial", 10, "bold"), width=24
+    ).pack(side="left", padx=5)
+
+    # Extra: bot?n "Crear" para nuevo registro (restaurado)
+    fbtn_extra = tk.Frame(root, bg="white")
+    fbtn_extra.pack(pady=(0, 10))
+    # Ocultar el bot?n extra "Crear" para evitar duplicados
+    try:
+        fbtn_extra.pack_forget()
+    except Exception:
+        pass
+    tk.Button(fbtn_extra, text="Crear", command=limpiar,
+              bg="#17A2B8", fg="white", font=("Arial", 10, "bold"), width=22).pack()
+    win.transient(parent)
+    # Asegurar que tenga minimizar/maximizar (estilo normal)
+    try:
+        win.resizable(True, True)
+        win.attributes("-toolwindow", False)
+    except Exception:
+        pass
+    win.grab_set()
+    parent.wait_window(win)
+
+
+
+
+
+
+
+
